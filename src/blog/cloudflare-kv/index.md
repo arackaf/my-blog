@@ -12,17 +12,21 @@ The posts linked above introduced Workers, along with the closely related Durabl
 
 Cloudflare offers many other features and services, and this post is about one of their simpler, but highly useful ones: Key Value storage.
 
+Let's get started.
+
 ## KV storage
 
-Cloudflare's KV storage is a globally available, low-latency storage mechanism. You provide a key, and it quickly fetches the value you've saved under that key. In my testing I've found it to reliably retrive values in single-digit ms time.
+Cloudflare's KV storage is a globally available, low-latency storage mechanism. You provide a key, and it quickly fetches the value you've saved under that key. In my testing I've found it to reliably make cached reads in single-digit ms time, though naturally cold reads were much slower, but still high double-digit ms.
 
-There's also an api to save values under a key, optionally with cache expiry settings. Saving is much more time consuming than reading, but you probably won't (shouldn't) block on saving operations—although we'll look at a trick you should use to make sure you keep your worker alive until the save is complete.
+There's also an api to save values under a key, optionally with cache expiry settings. Saving is much more time consuming than reading, but you hopefully won't need to block on saving operations—and we'll look at a trick you should use to make sure you keep your worker alive until the save is complete.
 
-Let's get started.
+It should be noted that the fast read times noted above come at a tradeoff: eventual consistency. Writes, updates and deletes can [take up to 60 seconds](https://developers.cloudflare.com/kv/concepts/how-kv-works/?utm_source=chatgpt.com#performance) to progogate globally throughout Cloudflare's storage network—though they'll usually be visible and updated immediately in the same region where the mutation is made.
+
+So be careful about using this tool for use cases which require strong consistency or transactional guarantees.
 
 ## Installation
 
-You're agent will likely set up everything you need, but if you're curious, there's a wrangler command you'd run to create the KV namespace
+Your agent will likely set up everything you need, but if you're curious, there's a wrangler command you'd run to create the KV namespace
 
 ```bash
 npx wrangler kv namespace create KV_AUTH
@@ -74,14 +78,16 @@ When a user logs in, I need their userId, which I add to my web app's context. T
 I can hopefully retrieve it from KV storage like so
 
 ```ts
-let userId: string | null = await env.KV_AUTH.get(kvUserAccountKey(session.user.id));
+let userId: string | null = await env.KV_AUTH.get(kvUserAccountKey(session.user.id), { cacheTtl: 60 * 60 * 24 * 30 });
 ```
 
-or if that winds up null, I'll need to just query my database
+Note the `cacheTtl` property. This tells Cloudflare how long to cache this read value for. If you omit it, the default is 60 seconds. In this case, since I'm caching data which do not change, I've set it to a full month.
+
+If the value we read above winds up null, I query my underlying database
 
 ```ts
 if (!userId) {
-  const [loggedInAccount] = db.select().from(account).where(eq(account.userId, session.user.id));
+  const [loggedInAccount] = await db.select().from(account).where(eq(account.userId, session.user.id));
 
   userId = loggedInAccount.accountId;
 
@@ -89,13 +95,17 @@ if (!userId) {
 }
 ```
 
+This kind of optimistic caching on a value which does not change is a perfect use case for KV storage.
+
 ### Saving in KV storage
 
 Obviously we want to save the queried value into KV storage for next time, to avoid the database query. And for that, we use `env.KV_AUTH.put`.
 
-This is a much slower operation than reading, so make sure you don't `await` it unless absolutely necessary. But you do want to ensure that your worker stays alive long enough for the save to finish, since you're not otherwise blocking the current request for that duration.
+This is a much slower operation than reading, so make sure you don't `await` it unless necessary. If you're saving your user's account settings, you probably want to `await` it so you can tell the user the operation succeeded. But in this case, for a value that's just being cached optimistically for performance, we can just fire and forget.
 
-For that Cloudflare has the `waitUntil` helper. We'll import it
+But we do want to ensure that the worker stays alive long enough for the save to finish the save.
+
+For that, Cloudflare has the `waitUntil` helper. We'll import it
 
 ```ts
 import { waitUntil } from "cloudflare:workers";
@@ -107,15 +117,25 @@ and then wrap the call to `put` in it:
 if (!userId) {
   // ...
 
-  waitUntil(env.KV_AUTH.put(kvUserAccountKey(session.user.id), loggedInAccount.accountId));
+  waitUntil(
+    env.KV_AUTH.put(kvUserAccountKey(session.user.id), loggedInAccount.accountId, {
+      expirationTtl: 60 * 60 * 24 * 30,
+    }),
+  );
 }
 ```
 
-### Odds and ends
+The `expirationTtl` setting tells Cloudflare how long to keep this value in its distributed storage. Again, these data do not change, so we'll keep it around for a full month.
 
-The `put` method can also take a third argument with expiration info, and metadata. Check out [the docs](https://developers.cloudflare.com/kv/api/write-key-value-pairs/) for more info.
+### Saving limitations
 
-And, unsurprisingly, our env.KV_AUTH object also has a `delete` method for removing items from our KV storage.
+Cloudflare limits you to one write per second, per KV key. This isn't really a problem for us: we only write the value the first time we read it, and if a user makes two requests in immediate succession before the first write becomes visible, then the one write failing won't really affect anything serious.
+
+But this does illustrate an important limitation with KV storage: it's not suitable for rapidly changing values.
+
+### Deleting
+
+Unsurprisingly, our env.KV_AUTH object also has a `delete` method for removing items from our KV storage. We didn't need it in this case, but it's there if you do.
 
 ## Other use cases
 
