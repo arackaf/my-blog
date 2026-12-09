@@ -78,12 +78,16 @@ When a user logs in, I need their userId, which I add to my web app's context. T
 I can hopefully retrieve it from KV storage like so
 
 ```ts
-let userId: string | null = await env.KV_AUTH.get(kvUserAccountKey(session.user.id), { cacheTtl: 60 * 60 * 24 * 30 });
+let userId: string | null = await env.KV_AUTH.get(kvUserAccountKey(session.user.id), { cacheTtl: 60 });
 ```
 
-Note the `cacheTtl` property. This tells Cloudflare how long to cache this value for. If you omit it, the default is 60 seconds. In this case, since I'm caching data which do not change, I've set it to a full month.
+Note the `cacheTtl` property. This tells Cloudflare how long to cache this value for. If you omit it, the default is 60 seconds. In this case, I'm keeping the explicit minute. While the data do not change, and a higher value might seem sensible, it's worth remembering that even negative lookups are subject to this same cache expiration.
 
-If the value we read above winds up null, I query my underlying database
+So if I lookup a user who I haven't cached this value for, yet, and get null back, that same cache ttl will apply to that null result. We do immediately set the value with `put`. This value will usually be visible in the same geographic Cloudflare location immediately, and may take up to a minute elsewhere.
+
+But an occasional cold read from actual storage is usually an acceptable tradeoff for optimistic caching like this.
+
+And when the value we read above winds up null, I query my underlying database
 
 ```ts
 if (!userId) {
