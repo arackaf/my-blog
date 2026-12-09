@@ -8,7 +8,7 @@ Cloudflare is my favorite application deployment platform. I've written about it
 
 In short, it provides a serverless primitive called "Workers" to serve your web app, similar to AWS Lambda—except much better. Cloudflare Workers run off V8 isolates, which have extremely low latency, and spin up quickly, without the cold start cost Lambda is known for.
 
-The posts linked above introduced Workers, along with the closely related Durable Objects, and some other goodies like Cloudflare's database connector, Hyperdrive.
+The posts linked above introduced Workers, along with their closely related Durable Objects, and some other goodies like Cloudflare's database connector, Hyperdrive.
 
 Cloudflare offers many other features and services, and this post is about one of their simpler, but highly useful ones: Key Value storage.
 
@@ -26,7 +26,7 @@ So be careful about using this tool for use cases which require strong consisten
 
 ## Installation
 
-Your agent will likely set up everything you need, but if you're curious, there's a wrangler command you'd run to create the KV namespace
+Your agent will likely set up everything you need, but if you're curious, there's a wrangler command you can run to create a KV namespace
 
 ```bash
 npx wrangler kv namespace create KV_AUTH
@@ -81,7 +81,7 @@ I can hopefully retrieve it from KV storage like so
 let userId: string | null = await env.KV_AUTH.get(kvUserAccountKey(session.user.id), { cacheTtl: 60 * 60 * 24 * 30 });
 ```
 
-Note the `cacheTtl` property. This tells Cloudflare how long to cache this read value for. If you omit it, the default is 60 seconds. In this case, since I'm caching data which do not change, I've set it to a full month.
+Note the `cacheTtl` property. This tells Cloudflare how long to cache this value for. If you omit it, the default is 60 seconds. In this case, since I'm caching data which do not change, I've set it to a full month.
 
 If the value we read above winds up null, I query my underlying database
 
@@ -103,7 +103,7 @@ Obviously we want to save the queried value into KV storage for next time, to av
 
 This is a much slower operation than reading, so make sure you don't `await` it unless necessary. If you're saving your user's account settings, you probably want to `await` it so you can tell the user the operation succeeded. But in this case, for a value that's just being cached optimistically for performance, we can just fire and forget.
 
-But we do want to ensure that the worker stays alive long enough for the save to finish the save.
+But we want to ensure that the worker itself stays alive long enough for the save to finish.
 
 For that, Cloudflare has the `waitUntil` helper. We'll import it
 
@@ -111,7 +111,7 @@ For that, Cloudflare has the `waitUntil` helper. We'll import it
 import { waitUntil } from "cloudflare:workers";
 ```
 
-and then wrap the call to `put` in it:
+and then wrap the call to `put`:
 
 ```ts
 if (!userId) {
@@ -129,7 +129,7 @@ The `expirationTtl` setting tells Cloudflare how long to keep this value in its 
 
 ### Saving limitations
 
-Cloudflare limits you to one write per second, per KV key. This isn't really a problem for us: we only write the value the first time we read it, and if a user makes two requests in immediate succession before the first write becomes visible, then the one write failing won't really affect anything serious.
+Cloudflare limits you to one write per second, per KV key. This isn't really a problem for us: we only write the value the first time we read it, and if a user makes two requests in immediate succession, before any value has been cached, and also before the first write becomes visible, then the one write failing won't really affect anything serious.
 
 But this does illustrate an important limitation with KV storage: it's not suitable for rapidly changing values.
 
@@ -139,7 +139,7 @@ Unsurprisingly, our env.KV_AUTH object also has a `delete` method for removing i
 
 ## Other use cases
 
-The sky's the limit for what KV is useful for. Basically anything that you want looked up quickly, via a simple key. This use case was a bit of a stretch, but hopefully it was interesting than the canonical caching, or user configuration examples every other introduction would use.
+The sky's the limit for what KV is useful for. Basically anything that you want looked up quickly, via a simple key. This use case was a bit uncommon, but hopefully it was more interesting than the canonical caching, or user configuration examples every other introduction would use.
 
 ## Wrapping up
 
