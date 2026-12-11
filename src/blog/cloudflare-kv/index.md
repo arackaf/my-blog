@@ -69,7 +69,7 @@ And just like that, your env object should now have a KV_AUTH value with the KV 
 
 For my side projects I typically bypass the assigned, unique user ID auth libraries like Better Auth create, and instead use the underlying OAuth provider's (ie Google) accountId. This isn't the best idea, since different providers could _theoretically_ have identical identifiers for different users, but for a side project that only uses Google auth, it's good enough, and it has the happy side effect of allowing you to change auth libraries easily, which I've experienced when moving from next-auth to Auth.js, and eventually to Better Auth.
 
-This means I'm constantly looking up the correct userId from my auth database. KV storage is a perfect, fast alternative to read those values.
+This means I'm constantly looking up the correct userId from my auth database: KV storage is a perfect, fast alternative to read those values.
 
 ### Reading values
 
@@ -83,7 +83,7 @@ let userId: string | null = await env.KV_AUTH.get(kvUserAccountKey(session.user.
 
 Note the `cacheTtl` property. This tells Cloudflare how long to cache this value for. If you omit it, the default is 60 seconds; if you choose to provide it, the _minimum_ value is 30 seconds. In this case, I'm keeping the explicit minute. While the data do not change, and a higher value might seem sensible, it's worth remembering that even negative lookups are subject to this same cache expiration.
 
-So if I look up a user who I haven't cached this value for, yet, and get null back, that same `cacheTtl` will apply to that null result. We do immediately set the value with `put`. This value will usually be visible in the same geographic Cloudflare location immediately, and may take up to a minute elsewhere.
+So if I look up a user who I haven't cached this value for, yet, and get null back, that same `cacheTtl` will apply to that null result. We do immediately set the value with `put`, and this value will usually be visible in the same geographic Cloudflare location immediately, and up to a minute elsewhere.
 
 But an occasional cold read from actual storage—with the concomitant database query—is usually an acceptable tradeoff for caching like this.
 
@@ -98,8 +98,6 @@ if (!userId) {
   // TODO: save the id in KV storage for next time
 }
 ```
-
-This kind of caching on a value which does not change is a perfect use case for KV storage.
 
 ### Saving in KV storage
 
