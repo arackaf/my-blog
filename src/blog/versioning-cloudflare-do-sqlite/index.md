@@ -8,9 +8,13 @@ description: Leveraging built-in key-value storage and Drizzle to effectively ve
 
 Cloudflare's Durable Object are an incredibly interesting, useful feature. I've written about it [a](https://blog.master.dev/durable-objects-on-cloudflare/) [few](https://blog.master.dev/making-the-most-of-vercels-ai-sdk-with-cloudflare-durable-objects/) times in the past. In short, they're a stable, persistent companion to Cloudflare's serverless workers feature. They have stable identies, and come with persistent SQLite storage, and even Web Socket support out of the box.
 
+NOTE:
+
+There is a legacy version of Durable Object storage that uses a different form of KV storage than that discussed in this post, without any SQLite. We're not discussing that here, and any new DOs you create will by default use the storage mechanisms discussed here.
+
 ## Versioning SQLite
 
-Instantiated Durable Objects have a consistent identity. Your application logic decides how exactly these identities are managed. For each Durable Object you code up, you can spin up a new instanciated identifier for each user of your application, or any other way you decide. Each DO instance has its own dedicated SQLite instance, can hibernate when not being actively used, and only spin back up when requested again.
+Instantiated Durable Objects have a consistent identity. Your application logic decides how exactly these identities are managed. For each Durable Object you code up, you can spin up a new instanciated identifier for each user of your application, or any other way you decide. Each DO instance has its own persistent SQLite database, and its in-memory instance can be discarded when inactive and recreated when needed, without losing its persistent storage.
 
 Managing this the persistent storage against the on-demand nature of Durable Objects is what this post is about. SQLite out of the box is wonderful, but managing your schema requires a small amount of forethought and dilligence. Over any span of time you might push 2 or 3 schema updates to your SQLite storage. If you do that while some of your Durable Object _instances_ are hibernating, and for any web application at scale that will likely always be the case since it's unlikely all your DO instances are being used at any given time, then those Durable Objects instances will be multiple schema updates behind when they finally get woken up for their next request.
 
@@ -109,7 +113,7 @@ export class TestDurableObject extends DurableObject<Env> {
   async setVersion(version: number, fail: FailMode = null): Promise<void> {
     const kv = this.ctx.storage.kv;
     const currentVersion = kv.get<number>("version") ?? 0;
-    if (currentVersion > version) {
+    if (currentVersion >= version) {
       return;
     }
 
@@ -208,7 +212,7 @@ export class TestDurableObject extends DurableObject<Env> {
   async setVersion(version: number): Promise<void> {
     const kv = this.ctx.storage.kv;
     const currentVersion = kv.get<number>("version") ?? 0;
-    if (currentVersion > version) {
+    if (currentVersion >= version) {
       return;
     }
 
@@ -238,7 +242,7 @@ The one new piece is that my constructor logic wraps the version updating logic 
 ctx.blockConcurrencyWhile(async () => {
 ```
 
-That method blocks any code from running on this DO until that callback is finished. This is exactly what we need to prevent anything from running until our SQLite schema is in the state we want.
+That method blocks any code from running on this DO until that callback is finished (or until a 30 timeout is reached). This is exactly what we need to prevent anything from running until our SQLite schema is in the state we want.
 
 ### Our updated demo
 
@@ -250,13 +254,17 @@ When initially pulling up Durable Objects, the read button will immediately disp
 
 ### Bumping Versions
 
-Here's the neat part. If we pull a few DOs up in our UI, click the Read button, and then change our VERSION constant to 2, re-deploy to Cloudflare, and then, on the same page we already have open, simply click the Read button again, we'll immediately see a new `version2` table. When the DO was re-deployed, Cloudflare ensured that any active DOs were re-created before anything was run, again. That re-creation ran our constructor, and our constructor ensured that no request would be run until our version updating inside of
+Here's the neat part. If we pull a few DOs up in our UI, click the Read button, and then change our VERSION constant to 2, re-deploy to Cloudflare, and then, on the same page we already have open, simply click the Read button again, we should hopefully immediately see a new `version2` table.
+
+When a Durable Object adopts our updated, now deployed code, its in-memory instance is recreated. This causes our constructor to run again, blocking any requests from being handled until our schema-updating code here
 
 ```ts
 ctx.blockConcurrencyWhile(async () => {
 ```
 
-was complete. And it works! In the pic above, I ran this on all 3 Durable Objects seen. Then I bumped VERSION to 2 in the DO, re-deployed, and then clicked Read again in that top DO, and saw the new table.
+has finished. And it works! In the pic above, I ran this on all 3 Durable Objects seen. Then I bumped VERSION to 2 in the DO, re-deployed, and then clicked Read again in that top DO, and saw the new table.
+
+NOTE: Updates to Durable Objects are eventually consistent. This makes sense: anything we deploy on Cloudflare is available anywhere in the world. For Durable Objects in particular, it's theoretically possible for active DOs to defer upgrading to newly deployed code for up to 5 minutes. This would simply mean that for a small amount of time some DOs would simply continue running old code, on the old schema, before upgrading, seeing our changes, and halting request handling so our `ctx.blockConcurrencyWhile` block can execute.
 
 That updated code is in the Main branch.
 
