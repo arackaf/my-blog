@@ -26,9 +26,239 @@ The code in this post is from [this repo](https://github.com/arackaf/durable-obj
 
 ## Introducing (DO) KV storage
 
-Durable Objects have access to their own key-value storage.
+Durable Objects have access to their own key-value storage. Please don't confuse this with the [Workers KV Storage](https://developers.cloudflare.com/kv/) which [I just wrote about](https://todo.com/my-last-post). Workers KV Storage is globally distributed, and eventually consistent. Durable Objects themselves have their own KV storage which is strongly consistent, and in fact backed by a DO's own SQLite storage.
 
-## Durable Object KV storage
+In fact, Cloudflare provides an API for you to run KV updates, as well as SQLite commands _within a single SQLite transaction_. This is exactly what we need.
+
+## DO SQLite and KV Overview
+
+We can read, write and delete KV values within with `this.ctx.storage.kv.get(key)`, `this.ctx.storage.kv.put(key, value)` and `this.ctx.storage.kv.delete(key)`.
+
+For SQLite, we can run queries via
+
+```typescript
+this.ctx.storage.sql.exec;
+```
+
+which returns you a structure with some helpers on it. Here's a method to read all tables within our SQLite database. This will be useful to see which schema migrations have run, and which have not.
+
+```typescript
+  getTables(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .toArray()
+      .map((row) => row.name);
+  }
+```
+
+### Transactions
+
+Lastly, there's an api to run SQLite commands, and KV commands (which, again, are backed by SQLite) inside of a transaction
+
+```ts
+this.ctx.storage.transactionSync(() => {});
+```
+
+Any KV or SQLite commands you run within this callback will either all succeed together, or atomically rollback if an error happens at anytime.
+
+I have a demo of this in the repo linked above, under the `kv-transactional-support` tag. Let's take a look.
+
+## KV SQLite versioning demo
+
+I had Claude cook up some DDL scripts to simulate changing schemas over time, along with a map of version number, to an import of that script
+
+```typescript
+const migrationLookup: Record<number, () => Promise<{ default: string }>> = {
+  1: () => import("./migrations/version1.sql?raw"),
+  2: () => import("./migrations/version2.sql?raw"),
+  3: () => import("./migrations/version3.sql?raw"),
+  4: () => import("./migrations/version4.sql?raw"),
+  5: () => import("./migrations/version5.sql?raw"),
+  6: () => import("./migrations/version6.sql?raw"),
+  7: () => import("./migrations/version7.sql?raw"),
+  8: () => import("./migrations/version8.sql?raw"),
+  9: () => import("./migrations/version9.sql?raw"),
+  10: () => import("./migrations/version10.sql?raw"),
+};
+```
+
+version1.sql looks like this, and the same pattern follows for the rest
+
+```sql
+CREATE TABLE version1 (
+  value VARCHAR(50)
+);
+```
+
+And here's the Durable Object I had Claude put together
+
+```typescript
+export class TestDurableObject extends DurableObject<Env> {
+  getTables(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .toArray()
+      .map(row => row.name);
+  }
+
+  getVersion(): string | null {
+    const version = this.ctx.storage.kv.get("version");
+    return version === undefined ? null : JSON.stringify(version);
+  }
+
+  async setVersion(version: number, fail: FailMode = null): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const currentVersion = kv.get<number>("version") ?? 0;
+    if (currentVersion > version) {
+      return;
+    }
+
+    // Load every migration's SQL first: transactionSync can't await.
+    const migrations: string[] = [];
+    for (let v = currentVersion + 1; v <= version; v++) {
+      const { default: sql } = await migrationLookup[v]();
+      migrations.push(sql);
+    }
+
+    this.ctx.storage.transactionSync(() => {
+      for (const sql of migrations) {
+        this.ctx.storage.sql.exec(sql);
+        if (fail === "IN-SQL") {
+          throw new Error("Simulated failure: IN-SQL (after first migration)");
+        }
+      }
+      if (fail === "AFTER-SQL") {
+        throw new Error("Simulated failure: AFTER-SQL (after all migrations)");
+      }
+
+      kv.put("version", version);
+      if (fail === "AFTER-VERSION") {
+        throw new Error("Simulated failure: AFTER-VERSION (after version was set)");
+      }
+    });
+  }
+
+  clear(): void {
+    this.ctx.storage.transactionSync(() => {
+      for (let v = 1; v <= 10; v++) {
+        this.ctx.storage.sql.exec(`DROP TABLE IF EXISTS version${v}`);
+      }
+      this.ctx.storage.kv.delete("version");
+    });
+  }
+}
+```
+
+## Running the Demo
+
+I had Claude cook up this simple UI in order to see this in action
+
+![Versioning Demo](/versioning-cloudflare-do-sqlite-pt1/img1.jpg)
+
+We can call any Durable Object into existance. Read the version set, if any. And then ask it to upgrade to a given version. We can also specify if we want an error thrown at any time. The method we saw above takes all this, runs everything, and throws the error requested.
+
+If we run a version upgrade, without any errors specified, we do indeed see the new tables for that version.
+
+![Versioning Demo](/versioning-cloudflare-do-sqlite-pt1/img2.jpg)
+
+And interestingly, after our first successful version update, we also see a new table `_cf_KV` which is where Cloudflare stores our KV data for that particular DO instance.
+
+## Implementing Actual Versioning
+
+Implementing actual, genuine versioning is just a variation on what we've already seen. Here's my entire Durable Object
+
+```ts
+import { DurableObject } from "cloudflare:workers";
+
+const migrationLookup: Record<number, () => Promise<{ default: string }>> = {
+  1: () => import("./migrations/version1.sql?raw"),
+  2: () => import("./migrations/version2.sql?raw"),
+  3: () => import("./migrations/version3.sql?raw"),
+  4: () => import("./migrations/version4.sql?raw"),
+  5: () => import("./migrations/version5.sql?raw"),
+  6: () => import("./migrations/version6.sql?raw"),
+  7: () => import("./migrations/version7.sql?raw"),
+  8: () => import("./migrations/version8.sql?raw"),
+  9: () => import("./migrations/version9.sql?raw"),
+  10: () => import("./migrations/version10.sql?raw"),
+};
+
+const CURRENT_VERSION = 1;
+
+export class TestDurableObject extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+
+    ctx.blockConcurrencyWhile(async () => {
+      await this.setVersion(CURRENT_VERSION);
+    });
+  }
+  getTables(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .toArray()
+      .map(row => row.name);
+  }
+
+  getVersion(): string | null {
+    const version = this.ctx.storage.kv.get("version");
+    return version === undefined ? null : JSON.stringify(version);
+  }
+
+  async setVersion(version: number): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const currentVersion = kv.get<number>("version") ?? 0;
+    if (currentVersion > version) {
+      return;
+    }
+
+    // Load every migration's SQL first: transactionSync can't await.
+    const migrations: string[] = [];
+    for (let v = currentVersion + 1; v <= version; v++) {
+      const { default: sql } = await migrationLookup[v]();
+      migrations.push(sql);
+    }
+
+    this.ctx.storage.transactionSync(() => {
+      for (const sql of migrations) {
+        this.ctx.storage.sql.exec(sql);
+      }
+
+      kv.put("version", version);
+    });
+  }
+}
+```
+
+I moved my setVersion method's logic into the constructor, and I removed the forced exceptions. Then I set a top-level constant with the version number.
+
+The one new piece is that my constructor logic wraps the version updating logic in
+
+```ts
+ctx.blockConcurrencyWhile(async () => {
+```
+
+That method blocks any code from running on this DO until that callback is finished. This is exactly what we need to prevent anything from running until our SQLite schema is in the state we want.
+
+### Our updated demo
+
+The UI now takes a Durable Object ID, and provides one button to read the same things as before.
+
+![Versioning Demo](/versioning-cloudflare-do-sqlite-pt1/img3.jpg)
+
+When initially pulling up Durable Objects, the read button will immediately display the `_cf_KV` and `version1` tables.
+
+### Bumping Versions
+
+Here's the neat part. If we pull a few DOs up in our UI, click the Read button, and then change our VERSION constant to 2, re-deploy to Cloudflare, and then, on the same page we already have open, simply click the Read button again, we'll immediately see a new `version2` table. When the DO was re-deployed, Cloudflare ensured that any active DOs were re-created before anything was run, again. That re-creation ran our constructor, and our constructor ensured that no request would be run until our version updating inside of
+
+```ts
+ctx.blockConcurrencyWhile(async () => {
+```
+
+was complete. And it works! In the pic above, I ran this on all 3 Durable Objects seen. Then I bumped VERSION to 2 in the DO, re-deployed, and then clicked Read again in that top DO, and saw the new table.
+
+That updated code is in the Main branch.
 
 ## Wrapping up
 
