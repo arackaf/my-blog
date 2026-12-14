@@ -266,7 +266,7 @@ has finished. And it works! In the pic above, I ran this on all 3 Durable Object
 
 NOTE: Updates to Durable Objects are eventually consistent. This makes sense: anything we deploy on Cloudflare is available anywhere in the world. For Durable Objects in particular, it's theoretically possible for active DOs to defer upgrading to newly deployed code for up to 5 minutes. This would simply mean that for a small amount of time some DOs would simply continue running old code, on the old schema, before upgrading, seeing our changes, and halting request handling so our `ctx.blockConcurrencyWhile` block can execute.
 
-That updated code is in the Main branch.
+That updated code is on the `initial-versioning-poc-demo` tag.
 
 ## Wrapping up
 
