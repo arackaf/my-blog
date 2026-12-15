@@ -234,7 +234,7 @@ export class TestDurableObject extends DurableObject<Env> {
 }
 ```
 
-The one new piece is that my constructor logic wraps the version updating logic in
+The one new piece is that my constructor wraps the version updating logic in
 
 ```ts
 ctx.blockConcurrencyWhile(async () => {
@@ -252,7 +252,7 @@ When initially pulling up Durable Objects, the read button will immediately disp
 
 ### Bumping Versions
 
-Here's the neat part. If we pull a few DOs up in our UI, click the Read button, and then change our VERSION constant to 2, re-deploy to Cloudflare, and then, on the same page we already have open, simply click the Read button again, we should hopefully immediately see a new `version2` table.
+Here's the neat part. If we pull a few DOs up in our UI, click the Read button, and then change our VERSION constant to 2, re-deploy to Cloudflare, and then, on the same page we already have open, simply click the Read button again, we should (hopefully) immediately see a new `version2` table.
 
 When a Durable Object adopts our updated, now deployed code, its in-memory instance is recreated. This causes our constructor to run again, blocking any requests from being handled until our schema-updating code here
 
