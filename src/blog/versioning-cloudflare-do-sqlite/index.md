@@ -6,7 +6,7 @@ description: Leveraging built-in key-value storage and Drizzle to effectively ve
 
 **Chris** - I don't love my title - tweak if you can do better
 
-Cloudflare's Durable Object are an incredibly interesting, useful feature. I've written about it [a](https://blog.master.dev/durable-objects-on-cloudflare/) [few](https://blog.master.dev/making-the-most-of-vercels-ai-sdk-with-cloudflare-durable-objects/) times in the past. In short, they're a stable, persistent companion to Cloudflare's serverless workers feature. They have stable identies, and come with persistent SQLite storage, and even Web Socket support out of the box.
+Cloudflare's Durable Object are an incredibly interesting, useful feature. I've written about it a [few](https://blog.master.dev/durable-objects-on-cloudflare/) [times](https://blog.master.dev/making-the-most-of-vercels-ai-sdk-with-cloudflare-durable-objects/) in the past. They're a nice compliment to Cloudflare's serverless workers. They have stable identies, and come with persistent SQLite storage, and even Web Socket support out of the box.
 
 NOTE:
 
@@ -14,23 +14,19 @@ There is a legacy version of Durable Object storage that uses a different form o
 
 ## Versioning SQLite
 
-Instantiated Durable Objects have a consistent identity. Your application logic decides how exactly these identities are managed. For each Durable Object you code up, you can spin up a new instanciated identifier for each user of your application, or any other way you decide. Each DO instance has its own persistent SQLite database, and its in-memory instance can be discarded when inactive and recreated when needed, without losing its persistent storage.
+Instantiated Durable Objects have a consistent identity. Your application logic decides how exactly these identities are managed, and named. For each Durable Object class you create, you can instantiate instances identified however your application logic dictates: one per user, or any other way you decide. Each DO instance will get its own persistent SQLite database; the DO instance can be evicted and discarded when inactive, and later recreated as needed by Cloudflare when needed, all without losing its persistent storage.
 
-Managing this the persistent storage against the on-demand nature of Durable Objects is what this post is about. SQLite out of the box is wonderful, but managing your schema requires a small amount of forethought and dilligence. Over any span of time you might push 2 or 3 schema updates to your SQLite storage. If you do that while some of your Durable Object _instances_ are hibernating, and for any web application at scale that will likely always be the case since it's unlikely all your DO instances are being used at any given time, then those Durable Objects instances will be multiple schema updates behind when they finally get woken up for their next request.
+Managing this the persistent storage against the on-demand nature of Durable Objects is what this post is about. SQLite out of the box is wonderful, but managing your schema requires a small amount of forethought and diligence. Over any span of time you might push 2 or 3 schema updates to your SQLite db. If you do that while some of your Durable Object _instances_ are hibernating, and for any web application at scale that will likely always be the case, then those Durable Objects instances will be multiple schema updates behind when they finally get woken up for their next request.
 
-This will be a two-part post.
-
-In part 1 we'll put together a versioning system for your database. We'll look at tracking which version your DB is on and updating that version, while applying missing schema updates _in a transactionally safe way_.
-
-In part 2 we'll look at using Drizzle to automate and streamline the _creation of_ those DDL scripts.
+In this post we'll put together a versioning system for your database. We'll look at tracking which version your DB is on, and updating that version, while applying missing schema updates in a **transactionally safe** way.
 
 ## Running these demos yourself
 
-The code in this post is from [this repo](https://github.com/arackaf/durable-object-kv-testing). Some demo's will be under different git tags, noted below. So just check out that tag as desired.
+The code in this post is from [this repo](https://github.com/arackaf/durable-object-kv-testing). Some demo's will be under different git tags, noted below.
 
 ## Introducing (DO) KV storage
 
-Durable Objects have access to their own key-value storage. Please don't confuse this with the [Workers KV Storage](https://developers.cloudflare.com/kv/) which [I just wrote about](https://todo.com/my-last-post). Workers KV Storage is globally distributed, and eventually consistent. Durable Objects themselves have their own KV storage which is strongly consistent, and in fact backed by a DO's own SQLite storage.
+Durable Objects have access to their own key-value storage. Please don't confuse this with the [Workers KV Storage](https://developers.cloudflare.com/kv/) which [I just wrote about](https://blog.master.dev/key-value-storage-in-cloudflare-workers/). Workers KV Storage is globally distributed, and eventually consistent. Durable Objects themselves have their own KV storage which is strongly consistent, and in fact backed by a DO's own SQLite storage.
 
 In fact, Cloudflare provides an API for you to run KV updates, as well as SQLite commands _within a single SQLite transaction_. This is exactly what we need.
 
@@ -155,13 +151,13 @@ export class TestDurableObject extends DurableObject<Env> {
 
 ## Running the Demo
 
-I had Claude cook up this simple UI in order to see this in action
+I similarly whipped up this simple UI to see it in action
 
 ![Versioning Demo](/versioning-cloudflare-do-sqlite-pt1/img1.jpg)
 
-We can call any Durable Object into existance. Read the version set, if any. And then ask it to upgrade to a given version. We can also specify if we want an error thrown at any time. The method we saw above takes all this, runs everything, and throws the error requested.
+We can call any Durable Object into existence, read the version set, if any. We can then ask it to upgrade to a given version. We can also specify if we want an error thrown at any time: after the KV version is set, after some, or even all migrations have been set. The method we saw above takes all this, runs everything, and throws the error requested, if any.
 
-If we run a version upgrade, without any errors specified, we do indeed see the new tables for that version.
+If we run a version upgrade without any errors specified, we do indeed see the new tables for that version.
 
 ![Versioning Demo](/versioning-cloudflare-do-sqlite-pt1/img2.jpg)
 
@@ -169,7 +165,11 @@ And interestingly, after our first successful version update, we also see a new 
 
 ## Implementing Actual Versioning
 
-Implementing actual, genuine versioning is just a variation on what we've already seen. Here's my entire Durable Object
+Implementing actual, genuine versioning is just a variation on what we've already seen. We just move the `setVersion` method's logic into the constructor, and remove the forced exceptions.
+
+That, plus a new top-level constant with the version number.
+
+Here's the updated Durable Object.
 
 ```ts
 import { DurableObject } from "cloudflare:workers";
@@ -233,8 +233,6 @@ export class TestDurableObject extends DurableObject<Env> {
   }
 }
 ```
-
-I moved my setVersion method's logic into the constructor, and I removed the forced exceptions. Then I set a top-level constant with the version number.
 
 The one new piece is that my constructor logic wraps the version updating logic in
 
