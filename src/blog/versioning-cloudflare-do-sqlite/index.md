@@ -6,7 +6,7 @@ description: Leveraging built-in key-value storage and Drizzle to effectively ve
 
 **Chris** - I don't love my title - tweak if you can do better
 
-Cloudflare's Durable Object are an incredibly interesting, useful feature. I've written about it a [few](https://blog.master.dev/durable-objects-on-cloudflare/) [times](https://blog.master.dev/making-the-most-of-vercels-ai-sdk-with-cloudflare-durable-objects/) in the past. They're a nice compliment to Cloudflare's serverless workers. They have stable identies, and come with persistent SQLite storage, and even Web Socket support out of the box.
+Cloudflare's Durable Objects are an incredibly interesting, useful feature. I've written about them a [few](https://blog.master.dev/durable-objects-on-cloudflare/) [times](https://blog.master.dev/making-the-most-of-vercels-ai-sdk-with-cloudflare-durable-objects/) in the past: they're a nice compliment to Cloudflare's serverless workers. They have stable identies, and come with persistent SQLite storage, and even Web Socket support out of the box.
 
 NOTE:
 
@@ -14,7 +14,7 @@ There is a legacy version of Durable Object storage that uses a different form o
 
 ## Versioning SQLite
 
-Instantiated Durable Objects have a consistent identity. Your application logic decides how exactly these identities are managed, and named. For each Durable Object class you create, you can instantiate instances identified however your application logic dictates: one per user, or any other way you decide. Each DO instance will get its own persistent SQLite database; the DO instance can be evicted and discarded when inactive, and later recreated as needed by Cloudflare when needed, all without losing its persistent storage.
+Instantiated Durable Objects have a consistent identity. Your application logic decides how exactly these identities are managed, and named. For each Durable Object class you create, you can instantiate instances identified however your application logic dictates: one per user, etc. Each DO instance will get its own persistent SQLite database; the DO instance can be evicted and discarded when inactive, and later recreated as needed by Cloudflare when needed, without losing its persistent storage.
 
 Managing this the persistent storage against the on-demand nature of Durable Objects is what this post is about. SQLite out of the box is wonderful, but managing your schema requires a small amount of forethought and diligence. Over any span of time you might push 2 or 3 schema updates to your SQLite db. If you do that while some of your Durable Object _instances_ are hibernating, and for any web application at scale that will likely always be the case, then those Durable Objects instances will be multiple schema updates behind when they finally get woken up for their next request.
 
@@ -28,7 +28,7 @@ The code in this post is from [this repo](https://github.com/arackaf/durable-obj
 
 Durable Objects have access to their own key-value storage. Please don't confuse this with the [Workers KV Storage](https://developers.cloudflare.com/kv/) which [I just wrote about](https://blog.master.dev/key-value-storage-in-cloudflare-workers/). Workers KV Storage is globally distributed, and eventually consistent. Durable Objects themselves have their own KV storage which is strongly consistent, and in fact backed by a DO's own SQLite storage.
 
-In fact, Cloudflare provides an API for you to run KV updates, as well as SQLite commands _within a single SQLite transaction_. This is exactly what we need.
+In fact, Cloudflare provides an API for you to run KV updates, _as well as_ SQLite commands **within a single SQLite transaction**. This is exactly what we need.
 
 ## DO SQLite and KV Overview
 
@@ -59,7 +59,7 @@ Lastly, there's an api to run SQLite commands, and KV commands (which, again, ar
 this.ctx.storage.transactionSync(() => {});
 ```
 
-Any KV or SQLite commands you run within this callback will either all succeed together, or atomically rollback if an error happens at anytime.
+Any KV or SQLite commands you run within this callback will either all succeed together, or atomically rollback if an error is thrown.
 
 I have a demo of this in the repo linked above, under the `kv-transactional-support` tag. Let's take a look.
 
@@ -268,6 +268,8 @@ That updated code is on the `initial-versioning-poc-demo` tag.
 
 ## Wrapping up
 
-Durable Objects are one of my favorite Cloudflare offerings. The built-in web socket, and SQLite support is wonderful. This post looked at their Key Value storage, which is like a cherry on top. It's backed by the same SQLite storage, is strongly consistent, and can even participate in transactions with that same SQLite storage. We looked at using it to help version SQLite schema, but there are endless other possibilities for it, whicgh hopefully this post inspires.
+Durable Objects are one of my favorite Cloudflare offerings. The built-in web socket, and SQLite support is wonderful. This post looked at their Key Value storage, which is like a cherry on top.
+
+It's backed by the same SQLite storage, is strongly consistent, and can even participate in transactions with that same SQLite storage. We looked at using it to help version SQLite schema, but there are endless other possibilities for it, which hopefully this post inspires.
 
 Happy coding!
